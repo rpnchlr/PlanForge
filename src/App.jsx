@@ -49,14 +49,32 @@ function App() {
 
   useEffect(() => {
     fetch('/api/health')
-      .then((response) => response.ok && response.json())
+      .then((response) => {
+        if (!response.ok) throw new Error(`Health check failed with ${response.status}`)
+        return response.json()
+      })
       .then((data) => setApiOnline(Boolean(data?.status === 'ok')))
       .catch(() => setApiOnline(false))
   }, [])
 
   const canSubmit = useMemo(
-    () => form.title.trim().length >= 4 && form.problem_statement.trim().length >= 20,
-    [form.title, form.problem_statement],
+    () => {
+      const duration = Number(form.duration_weeks)
+      const teamSize = Number(form.team_size)
+      return (
+        form.title.trim().length >= 4 &&
+        form.title.trim().length <= 120 &&
+        form.problem_statement.trim().length >= 20 &&
+        form.problem_statement.trim().length <= 500 &&
+        Number.isInteger(duration) &&
+        duration >= 2 &&
+        duration <= 52 &&
+        Number.isInteger(teamSize) &&
+        teamSize >= 1 &&
+        teamSize <= 20
+      )
+    },
+    [form.title, form.problem_statement, form.duration_weeks, form.team_size],
   )
 
   function updateField(field, value) {
@@ -75,8 +93,18 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, duration_weeks: Number(form.duration_weeks), team_size: Number(form.team_size) }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.detail || 'The planner could not create a plan.')
+      let data
+      try {
+        data = await response.json()
+      } catch {
+        throw new Error(`The planner returned an invalid response (${response.status}).`)
+      }
+      if (!response.ok) {
+        const detail = Array.isArray(data?.detail)
+          ? data.detail.map((item) => item.msg).filter(Boolean).join(', ')
+          : data?.detail
+        throw new Error(detail || 'The planner could not create a plan.')
+      }
       setPlan(data)
     } catch (requestError) {
       setError(requestError.message || 'Something went wrong. Please try again.')
@@ -87,9 +115,27 @@ function App() {
 
   async function copyPlan() {
     if (!plan) return
-    await navigator.clipboard.writeText(JSON.stringify(plan, null, 2))
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    try {
+      const text = JSON.stringify(plan, null, 2)
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copiedToClipboard = document.execCommand('copy')
+        textarea.remove()
+        if (!copiedToClipboard) throw new Error('Clipboard access is unavailable.')
+      }
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      setError('Could not copy the plan. Please use Download instead.')
+    }
   }
 
   function downloadPlan() {
@@ -99,8 +145,10 @@ function App() {
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = `${plan.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'project-plan'}.json`
+    document.body.appendChild(anchor)
     anchor.click()
-    URL.revokeObjectURL(url)
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 
   return (
@@ -111,7 +159,7 @@ function App() {
           <span>PlanForge</span>
         </a>
         <div className="topbar-right">
-          <span className="api-pill"><span className={`status-dot ${apiOnline === false ? 'offline' : ''}`} /> {apiOnline === false ? 'API offline' : 'Planner API ready'}</span>
+          <span className="api-pill"><span className={`status-dot ${apiOnline === false ? 'offline' : ''}`} /> {apiOnline === null ? 'Checking API' : apiOnline ? 'Planner API ready' : 'API offline'}</span>
           <a className="docs-link" href="/api/docs" target="_blank" rel="noreferrer">API docs <ArrowUpRight size={14} /></a>
         </div>
       </header>
@@ -138,12 +186,12 @@ function App() {
 
           <label className="field full-width">
             <span>Project title <b>*</b></span>
-            <input value={form.title} onChange={(event) => updateField('title', event.target.value)} placeholder="e.g. Smart Campus Energy Optimiser" />
+            <input required minLength="4" maxLength="120" value={form.title} onChange={(event) => updateField('title', event.target.value)} placeholder="e.g. Smart Campus Energy Optimiser" />
           </label>
 
           <label className="field full-width">
             <span>What problem are you solving? <b>*</b></span>
-            <textarea value={form.problem_statement} onChange={(event) => updateField('problem_statement', event.target.value)} placeholder="Describe the user, the pain point and why it matters..." rows="4" />
+            <textarea required minLength="20" maxLength="500" value={form.problem_statement} onChange={(event) => updateField('problem_statement', event.target.value)} placeholder="Describe the user, the pain point and why it matters..." rows="4" />
             <small>{form.problem_statement.length}/500 characters</small>
           </label>
 
@@ -153,12 +201,12 @@ function App() {
           </div>
 
           <div className="form-row three-columns">
-            <label className="field"><span>Timeline <b>*</b></span><div className="input-with-suffix"><input type="number" min="2" max="52" value={form.duration_weeks} onChange={(event) => updateField('duration_weeks', event.target.value)} /><i>weeks</i></div></label>
-            <label className="field"><span>Team size</span><div className="input-with-suffix"><input type="number" min="1" max="20" value={form.team_size} onChange={(event) => updateField('team_size', event.target.value)} /><i>people</i></div></label>
-            <label className="field"><span>Preferred tools</span><input value={form.technologies} onChange={(event) => updateField('technologies', event.target.value)} placeholder="Optional" /></label>
+            <label className="field"><span>Timeline <b>*</b></span><div className="input-with-suffix"><input required type="number" min="2" max="52" step="1" value={form.duration_weeks} onChange={(event) => updateField('duration_weeks', event.target.value)} /><i>weeks</i></div></label>
+            <label className="field"><span>Team size</span><div className="input-with-suffix"><input required type="number" min="1" max="20" step="1" value={form.team_size} onChange={(event) => updateField('team_size', event.target.value)} /><i>people</i></div></label>
+            <label className="field"><span>Preferred tools</span><input maxLength="240" value={form.technologies} onChange={(event) => updateField('technologies', event.target.value)} placeholder="Optional" /></label>
           </div>
 
-          <label className="field full-width"><span>Constraints or must-haves</span><input value={form.constraints} onChange={(event) => updateField('constraints', event.target.value)} placeholder="e.g. free tier, privacy, deployment requirements" /></label>
+          <label className="field full-width"><span>Constraints or must-haves</span><input maxLength="500" value={form.constraints} onChange={(event) => updateField('constraints', event.target.value)} placeholder="e.g. free tier, privacy, deployment requirements" /></label>
 
           {error && <div className="error-box"><TriangleAlert size={16} /> {error}</div>}
           <div className="submit-row">
@@ -178,7 +226,7 @@ function App() {
             <div><span className="feature-number">03</span><span>API and demo thinking</span></div>
             <div><span className="feature-number">04</span><span>Risks and safety guardrails</span></div>
           </div>
-          <div className="privacy-note"><LockKeyhole size={15} /> Your idea stays in this workspace.</div>
+          <div className="privacy-note"><LockKeyhole size={15} /> Sent through the server-side planner; do not include sensitive personal data.</div>
         </aside>
       </section>
 
